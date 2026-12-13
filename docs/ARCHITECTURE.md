@@ -1,0 +1,5 @@
+# Architecture
+
+The proposal's four modules are represented as follows: M1 `backend/telemetry` (Prometheus client and five-minute feature windows); M2 `backend/predictor` (threshold/trend baselines and HistGradientBoosting training); M3 `backend/selector` + `backend/recovery` (epsilon-greedy policy, fail-closed safety, snapshot integrity); M4 `backend/verifier` (SLO evaluation, conservative counterfactual estimates and verdicts). `backend/controller/state_machine.py` provides non-blocking scheduled verification primitives. Flask exposes read-oriented API endpoints; Streamlit provides the operator console. SQLite stores the durable audit and learning state.
+
+The diagram in the proposal (page 2) shows telemetry → predictor → action → verifier, with a no-action forecast into the verifier and verdict feedback to the selector. This project follows that loop conceptually. Live cluster orchestration and all seven Kubernetes mutation adapters still require environment-side validation before they can be considered production-ready.

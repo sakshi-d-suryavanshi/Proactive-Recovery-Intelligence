@@ -1,0 +1,2 @@
+# Online Boutique testbed
+Deploy Google's Online Boutique into the disposable kind cluster using the upstream release manifest only after reviewing it. The project intentionally does not vendor a moving upstream manifest. Record the exact upstream Git commit/tag used in every experiment manifest. Namespace isolation is recommended; use the official `release` manifest and inspect resource names before fault injection.

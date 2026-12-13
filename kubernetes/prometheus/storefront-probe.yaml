@@ -1,0 +1,23 @@
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: online-boutique-storefront
+  namespace: monitoring
+  labels:
+    release: proactive-monitoring
+spec:
+  jobName: online-boutique-storefront
+  interval: 30s
+  scrapeTimeout: 10s
+  module: http_2xx
+  prober:
+    url: blackbox-exporter-prometheus-blackbox-exporter.monitoring.svc.cluster.local:9115
+    scheme: http
+    path: /probe
+  targets:
+    staticConfig:
+      static:
+        - http://frontend.proactive-recovery-lab.svc.cluster.local:80/
+      labels:
+        service: online-boutique-frontend
+        environment: kind

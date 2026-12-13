@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "proactive-recovery-verification"
+version = "0.1.0"
+description = "Research framework for verifying proactive Kubernetes recovery"
+requires-python = ">=3.12"
+dependencies = ["Flask==3.1.1", "streamlit==1.46.1", "requests==2.32.4", "PyYAML==6.0.2", "numpy==2.3.1", "pandas==2.3.1", "scikit-learn==1.7.1", "joblib==1.5.1", "scipy==1.16.0", "matplotlib==3.10.3", "kubernetes==33.1.0", "python-dotenv==1.1.1"]
+[project.optional-dependencies]
+test = ["pytest==8.4.1", "ruff==0.12.4"]
+[tool.setuptools.packages.find]
+include = ["backend*"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+[tool.ruff]
+line-length = 100
+target-version = "py312"

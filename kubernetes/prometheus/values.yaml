@@ -1,0 +1,10 @@
+prometheus:
+  prometheusSpec:
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+kubeStateMetrics:
+  enabled: true
+grafana:
+  enabled: false
+alertmanager:
+  enabled: false

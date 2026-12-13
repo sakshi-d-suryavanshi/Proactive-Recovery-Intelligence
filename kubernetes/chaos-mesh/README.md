@@ -1,0 +1,2 @@
+# Chaos Mesh safety
+Install Chaos Mesh only in the disposable local kind cluster, using a pinned chart version selected and recorded by the operator. Do not apply experiments until `scripts/preflight.sh` passes and the dedicated namespace is confirmed. Node disruption must be simulated with controlled taints/Chaos Mesh; never power off host machines. Fault templates are deliberately not auto-applied by the dashboard.

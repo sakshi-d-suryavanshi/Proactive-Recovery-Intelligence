@@ -1,0 +1,9 @@
+scenarios:
+  F1: {name: cpu_saturation, expected: sustained_cpu_throttling, action_family: cpu}
+  F2: {name: memory_pressure, expected: rising_memory_or_oom, action_family: memory}
+  F3: {name: pod_instability, expected: restarts_or_readiness_loss, action_family: pod}
+  F4: {name: node_failure_simulation, expected: node_unready_or_taint, action_family: node}
+  F5: {name: network_delay_decoy, expected: latency_increase_without_app_resource_pressure, action_family: none}
+  C1: {name: combined_cpu_memory, expected: cpu_pressure_and_memory_pressure, action_family: combined}
+  C2: {name: combined_pod_network, expected: pod_instability_and_network_delay, action_family: combined}
+workloads: [steady, ramp, spike, wave]
