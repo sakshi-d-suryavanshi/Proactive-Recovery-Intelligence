@@ -368,10 +368,36 @@ elif page=="Telemetry":
         st.info("The observation CSV export has not been generated yet.")
 
 elif page=="Recovery & Verification":
- st.subheader("Action ledger"); st.caption("Every action requires a snapshot, explicit authorization and postcondition check.")
- try: rows=requests.get(api+"/api/actions",timeout=2).json(); st.dataframe(pd.DataFrame(rows),use_container_width=True)
- except Exception: st.caption("No API action records available.")
- st.subheader("Verifier decision model"); st.write("Effective · Unnecessary · Ineffective · Harmful (rollback). Ambiguous evidence is retained internally, never silently called healthy.")
+ st.subheader("Action ledger")
+ st.caption("Recorded actions and their verification history. This page does not execute recovery or rollback.")
+ try:
+  rows=requests.get(api+"/api/actions",timeout=3).json()
+  st.dataframe(pd.DataFrame(rows),use_container_width=True)
+ except requests.RequestException as exc:
+  st.warning(f"Could not retrieve action records: {exc}")
+
+ st.divider()
+ st.subheader("Recovery verification history")
+ try:
+  verification_response=requests.get(api+"/api/recovery/verifications",timeout=3)
+  verification_response.raise_for_status()
+  verification_data=verification_response.json()
+  records=verification_data.get("verifications",[])
+  st.metric("Recorded verdicts",verification_data.get("count",0))
+  if records:
+   st.dataframe(pd.DataFrame(records),use_container_width=True)
+   for record in records:
+    with st.expander(f"Action {record['action_id']} · {record['verdict'].upper()}"):
+     st.write(record.get("explanation","No explanation recorded."))
+     st.json(record.get("evidence",{}))
+  else:
+   st.info("No recovery-verification records exist yet. Observation-only sessions are not recovery actions and cannot produce recovery verdicts.")
+ except requests.RequestException as exc:
+  st.warning(f"Could not retrieve verification history: {exc}")
+
+ st.subheader("Verifier decision model")
+ st.write("Effective · Unnecessary · Ineffective · Harmful · Ambiguous.")
+ st.caption("Verdicts are based on submitted evidence. Snapshot integrity is checked, but operator-supplied telemetry and counterfactual evidence are not independently validated. Ambiguous means insufficient evidence; it does not mean healthy.")
 elif page=="Learning":
  failure=st.selectbox("Failure family",["cpu","memory","pod_instability","node","network"]); st.json(requests.get(api+f"/api/bandit/{failure}",timeout=2).json() if api_ok else {})
  st.caption("Feedback switch is configured in .env; Q values persist in SQLite.")

@@ -8,6 +8,9 @@ from backend.storage.db import Database, utcnow
 from backend.telemetry.prometheus import PrometheusClient
 from backend.predictor.rules import evaluate_rules
 from backend.evaluation.metrics import evaluate_prediction_events
+from backend.verifier.engine import classify, slo_holds
+from backend.recovery.snapshot import verify_snapshot
+import math
 
 
 def create_app(db=None):
@@ -506,5 +509,171 @@ def create_app(db=None):
                 return jsonify({"error": "duplicate_record"}), 409
             app.logger.exception("Could not record research outcome")
             return jsonify({"error": "outcome_record_failed"}), 500
+
+
+    @app.post("/api/actions/<action_id>/verify")
+    def verify_recovery_action(action_id):
+        """Evaluate supplied evidence for an existing action; never execute recovery."""
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "A JSON evidence object is required."}), 400
+
+        samples = data.get("stability_samples", [])
+        if not isinstance(samples, list) or any(not isinstance(x, dict) for x in samples):
+            return jsonify({"error": "stability_samples must be a list of objects."}), 400
+
+        def number(name, positive=False):
+            value = data.get(name)
+            if value is None:
+                return None, None
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                return None, f"{name} must be a finite number."
+            if positive and value <= 0:
+                return None, f"{name} must be greater than zero."
+            if not positive and value < 0:
+                return None, f"{name} cannot be negative."
+            return float(value), None
+
+        l0_ms, error = number("l0_ms", positive=True)
+        if error or l0_ms is None:
+            return jsonify({"error": error or "A positive l0_ms baseline is required."}), 400
+
+        before, error = number("slo_before")
+        if error:
+            return jsonify({"error": error}), 400
+        after, error = number("slo_after")
+        if error:
+            return jsonify({"error": error}), 400
+
+        for i, sample in enumerate(samples):
+            for field in ("p95_ms", "error_rate"):
+                value = sample.get(field)
+                if value is not None and (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(value)
+                    or value < 0
+                ):
+                    return jsonify({"error": f"Invalid stability_samples[{i}].{field}."}), 400
+            rate = sample.get("error_rate")
+            if rate is not None and rate > 1:
+                return jsonify({"error": f"stability_samples[{i}].error_rate must be at most 1."}), 400
+
+        no_action = data.get("no_action_violation")
+        new_failures = data.get("new_failures", False)
+        if no_action is not None and not isinstance(no_action, bool):
+            return jsonify({"error": "no_action_violation must be boolean or null."}), 400
+        if not isinstance(new_failures, bool):
+            return jsonify({"error": "new_failures must be boolean."}), 400
+
+        slo_met = slo_holds(samples, l0_ms)
+        result = classify(
+            slo_met, before, after,
+            new_failures=new_failures,
+            no_action_violation=no_action,
+        )
+
+        with database.transaction() as con:
+            action = con.execute(
+                """SELECT id, episode_id, target, action_type, snapshot_id
+                   FROM actions WHERE id=?""",
+                (action_id,),
+            ).fetchone()
+
+            if action is None:
+                return jsonify({"error": "Action not found; no verdict recorded."}), 404
+
+            if action["episode_id"]:
+                episode = con.execute(
+                    "SELECT scenario, mode FROM episodes WHERE id=?",
+                    (action["episode_id"],),
+                ).fetchone()
+
+                if episode is None or (
+                    episode["scenario"] == "OBSERVATION_ONLY"
+                    or episode["mode"] == "observe"
+                ):
+                    return jsonify({
+                        "error": "Observation-only episodes cannot receive recovery verdicts."
+                    }), 409
+
+            if not action["snapshot_id"]:
+                return jsonify({"error": "Action has no linked pre-action snapshot."}), 409
+
+            saved = con.execute(
+                "SELECT target, payload_json, sha256, valid FROM snapshots WHERE id=?",
+                (action["snapshot_id"],),
+            ).fetchone()
+            if saved is None:
+                return jsonify({"error": "Linked snapshot not found."}), 409
+
+            try:
+                snapshot = {
+                    "target": saved["target"],
+                    "payload": json.loads(saved["payload_json"]),
+                    "sha256": saved["sha256"],
+                    "valid": bool(saved["valid"]),
+                }
+                valid_snapshot = (
+                    verify_snapshot(snapshot)
+                    and snapshot["target"] == action["target"]
+                )
+            except (TypeError, ValueError, KeyError):
+                valid_snapshot = False
+
+            if not valid_snapshot:
+                return jsonify({"error": "Snapshot integrity check failed."}), 409
+
+            evidence = {
+                "stability_samples": samples,
+                "l0_ms": l0_ms,
+                "no_action_violation": no_action,
+                "new_failures": new_failures,
+                "snapshot_id": action["snapshot_id"],
+                "snapshot_verified": True,
+                "evidence_source": "operator_supplied",
+                "limitations": "Supplied evidence is evaluated; no live recovery or independent causal validation is performed.",
+            }
+
+            cursor = con.execute(
+                """INSERT INTO evaluations
+                (action_id, verdict, slo_before, slo_after, explanation, evidence_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    action_id, result.verdict, before, after,
+                    result.explanation, json.dumps(evidence, allow_nan=False), utcnow()
+                ),
+            )
+            evaluation_id = cursor.lastrowid
+
+        return jsonify({
+            "evaluation_id": evaluation_id,
+            "action_id": action_id,
+            "target": action["target"],
+            "action_type": action["action_type"],
+            **result.to_dict(),
+            "snapshot_verified": True,
+            "recovery_executed": False,
+            "rollback_executed": False,
+        }), 201
+
+    @app.get("/api/recovery/verifications")
+    def recovery_verifications():
+        con = database.connect()
+        try:
+            rows = con.execute(
+                """SELECT e.id, e.action_id, a.target, a.action_type, e.verdict,
+                e.slo_before, e.slo_after, e.explanation, e.evidence_json, e.created_at
+                FROM evaluations e JOIN actions a ON a.id=e.action_id
+                ORDER BY e.id DESC"""
+            ).fetchall()
+            records = []
+            for row in rows:
+                item = dict(row)
+                item["evidence"] = json.loads(item.pop("evidence_json"))
+                records.append(item)
+            return jsonify({"count": len(records), "verifications": records})
+        finally:
+            con.close()
 
     return app
