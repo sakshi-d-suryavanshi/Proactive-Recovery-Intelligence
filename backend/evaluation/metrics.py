@@ -1,6 +1,5 @@
 """Evaluation metrics based only on independently labelled episode records."""
 
-import json
 from datetime import datetime
 from statistics import mean, median
 
@@ -11,10 +10,10 @@ def _timestamp_seconds(value):
 
 
 def evaluate_prediction_events(database):
-    """Calculate binary classification metrics from matched records.
+    """Calculate binary classification and detection-timing metrics.
 
     Prediction and outcome records are matched by episode_id and failure_type.
-    Unmatched records are excluded from all classification metrics.
+    Unmatched records are excluded from classification metrics.
     """
     with database.connect() as connection:
         pairs = connection.execute(
@@ -61,7 +60,10 @@ def evaluate_prediction_events(database):
         ).fetchone()[0]
 
     counts = {"tp": 0, "fp": 0, "fn": 0, "tn": 0}
-    delays = []
+    early_delays = []
+    late_delays = []
+    simultaneous_detections = 0
+    all_detection_delays = []
 
     for pair in pairs:
         predicted = bool(pair["predicted"])
@@ -73,7 +75,15 @@ def evaluate_prediction_events(database):
                 _timestamp_seconds(pair["observed_at"])
                 - _timestamp_seconds(pair["predicted_at"])
             )
-            delays.append(delay)
+            all_detection_delays.append(delay)
+
+            if delay > 0:
+                early_delays.append(delay)
+            elif delay < 0:
+                late_delays.append(abs(delay))
+            else:
+                simultaneous_detections += 1
+
         elif predicted and not occurred:
             counts["fp"] += 1
         elif not predicted and occurred:
@@ -86,9 +96,7 @@ def evaluate_prediction_events(database):
 
     precision = tp / (tp + fp) if tp + fp else None
     recall = tp / (tp + fn) if tp + fn else None
-    false_positive_rate = (
-        fp / (fp + tn) if fp + tn else None
-    )
+    false_positive_rate = fp / (fp + tn) if fp + tn else None
 
     return {
         "status": "ok" if pairs else "insufficient_data",
@@ -101,15 +109,28 @@ def evaluate_prediction_events(database):
             "precision": precision,
             "recall": recall,
             "false_positive_rate": false_positive_rate,
-            "mean_detection_delay_seconds": mean(delays) if delays else None,
-            "median_detection_delay_seconds": median(delays) if delays else None,
-            "detection_delay_samples": len(delays),
+            "mean_detection_delay_seconds": (
+                mean(early_delays) if early_delays else None
+            ),
+            "median_detection_delay_seconds": (
+                median(early_delays) if early_delays else None
+            ),
+            "detection_delay_samples": len(all_detection_delays),
+            "early_detection_samples": len(early_delays),
+            "late_detection_samples": len(late_delays),
+            "simultaneous_detection_samples": simultaneous_detections,
+            "mean_late_detection_delay_seconds": (
+                mean(late_delays) if late_delays else None
+            ),
         },
         "notes": [
             "Only independently recorded, matched prediction/outcome pairs are evaluated.",
             "Unmatched records are excluded from classification metrics.",
-            "A negative detection delay means the prediction was recorded after the observed outcome.",
-            "Null metrics indicate that their required denominator or samples are unavailable.",
+            "Detection delay is observed time minus prediction time.",
+            "Positive delays are early detections; negative delays are late detections.",
+            "Simultaneous prediction and outcome timestamps are counted separately.",
+            "Mean and median detection delay include early detections only.",
+            "Late detection delay is reported as a positive lateness duration.",
             "These metrics do not establish calibrated failure probabilities or causal recovery effectiveness.",
         ],
     }
